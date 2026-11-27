@@ -15,8 +15,15 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME reliable_udp_faults COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/reliable_udp_test.py" "$<TARGET_FILE:c2_reliable_udp_driver>")
     set_tests_properties(reliable_udp_faults PROPERTIES TIMEOUT 25)
+    add_test(NAME udp_scheduler_integration COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/udp_scheduler_test.py" "$<TARGET_FILE:c2_center>")
+    set_tests_properties(udp_scheduler_integration PROPERTIES TIMEOUT 20)
 endif()
 
 add_executable(c2_car_task_test car_task_test.cpp)
 target_link_libraries(c2_car_task_test PRIVATE c2_protocol)
 add_test(NAME car_task COMMAND c2_car_task_test)
+
+add_executable(c2_scheduler_test scheduler_test.cpp)
+target_link_libraries(c2_scheduler_test PRIVATE c2_logic)
+add_test(NAME scheduler COMMAND c2_scheduler_test)
