@@ -3,8 +3,10 @@
 #include <chrono>
 #include <cstdint>
 #include <memory>
+#include <map>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "proto/messages.hpp"
 
@@ -22,6 +24,44 @@ struct Ports {
     std::uint16_t dog{19003};
 };
 
+struct ReliabilityOptions {
+    std::chrono::milliseconds retry_interval{200};
+    std::chrono::milliseconds delivery_timeout{60000};
+};
+enum class DeliveryFailureReason { timeout, expired, peer_restarted, stream_aborted };
+struct DeliveryFailure {
+    std::string dst_id;
+    std::string msg_id;
+    DeliveryFailureReason reason;
+    bool attempted; // A data send was attempted; execution may have happened.
+};
+struct DeliveryReport {
+    std::vector<std::string> delivered_msg_ids;
+    std::vector<DeliveryFailure> failures;
+};
+
+// Single-threaded. Call receive() continuously to drive handshakes, ACKs and retries.
+class ReliableUdp {
+public:
+    ReliableUdp(std::string local_id, std::uint16_t local_port,
+                std::map<std::string, std::uint16_t> peer_ports,
+                ReliabilityOptions options = {});
+    ~ReliableUdp();
+    ReliableUdp(const ReliableUdp&) = delete;
+    ReliableUdp& operator=(const ReliableUdp&) = delete;
+
+    const std::string& session_id() const;
+    void send(const Message& message);
+    std::optional<Message> receive(std::chrono::milliseconds timeout);
+    std::size_t pending_count() const;
+    std::vector<DeliveryFailure> take_failures();
+    DeliveryReport take_report();
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
 // One UTF-8 JSON object per datagram. Throws std::runtime_error on invalid input.
 std::string encode_json(const Message& message);
 Message decode_json(const std::string& json);
@@ -37,10 +77,14 @@ public:
     Io(const Io&) = delete;
     Io& operator=(const Io&) = delete;
 
-    // Returns after the OS accepts the datagram, not after device acceptance.
+    // Queues for reliable delivery; does not mean device acceptance.
     void send(const Message& message);
-    // Returns nullopt on timeout; malformed/unexpected datagrams throw.
+    // Pumps transport and returns one ordered business/LINK message, or nullopt.
     std::optional<Message> receive(std::chrono::milliseconds timeout);
+    const std::string& session_id() const;
+    std::size_t pending_count() const;
+    std::vector<DeliveryFailure> take_failures();
+    DeliveryReport take_report();
 
 private:
     struct Impl;

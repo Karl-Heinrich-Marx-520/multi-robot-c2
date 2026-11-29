@@ -1,6 +1,7 @@
 #include "io/api/io.hpp"
 
 #include <array>
+#include <map>
 #include <stdexcept>
 
 #ifdef _WIN32
@@ -10,17 +11,8 @@
 #include <fstream>
 #endif
 
-#include "io/src/udp.hpp"
-
 namespace c2 {
 namespace {
-std::uint16_t device_port(const Ports& ports, const std::string& id) {
-    if (id == center_id) return ports.center;
-    if (id == car_id) return ports.car;
-    if (id == uav_id) return ports.uav;
-    if (id == dog_id) return ports.dog;
-    throw std::runtime_error("Unknown device ID: " + id);
-}
 void check_ports(const Ports& ports) {
     const std::array<std::uint16_t, 4> values{ports.center, ports.car, ports.uav, ports.dog};
     for (std::size_t i = 0; i < values.size(); ++i) {
@@ -58,31 +50,30 @@ std::uint64_t monotonic_time_ms() {
 }
 
 struct Io::Impl {
-    explicit Impl(Ports input) : ports(input), socket((check_ports(input), input.center)) {}
-    Ports ports;
-    detail::UdpSocket socket;
+    explicit Impl(Ports input) : socket(center_id, (check_ports(input), input.center),
+        std::map<std::string, std::uint16_t>{{car_id, input.car}, {uav_id, input.uav}, {dog_id, input.dog}}) {}
+    ReliableUdp socket;
 };
 Io::Io(Ports ports) : impl_(std::make_unique<Impl>(ports)) {}
 Io::~Io() = default;
 
 void Io::send(const Message& message) {
     if (message.envelope.src_id != center_id) throw std::runtime_error("Only c2 can send from the center socket");
-    if (const auto* task = std::get_if<Task>(&message.body)) {
-        const auto now = unix_time_ms();
-        if (now >= task->expire_at_unix_ms || task->expire_at_unix_ms - now <= task->max_clock_skew_ms)
-            throw std::runtime_error("Task expired before send");
-    }
-    impl_->socket.send(device_port(impl_->ports, message.envelope.dst_id), encode_json(message));
+    impl_->socket.send(message);
 }
 
 std::optional<Message> Io::receive(std::chrono::milliseconds timeout) {
-    const auto datagram = impl_->socket.receive(timeout);
-    if (!datagram) return std::nullopt;
-    auto message = decode_json(datagram->data);
-    if (message.envelope.dst_id != center_id || message.envelope.src_id == center_id ||
-        datagram->address != 0x7f000001U || datagram->port != device_port(impl_->ports, message.envelope.src_id))
+    auto incoming = impl_->socket.receive(timeout);
+    if (!incoming) return std::nullopt;
+    auto message = std::move(*incoming);
+    if (message.envelope.dst_id != center_id || message.envelope.src_id == center_id)
         throw std::runtime_error("Unexpected UDP sender or destination");
     return message;
 }
+
+const std::string& Io::session_id() const { return impl_->socket.session_id(); }
+std::size_t Io::pending_count() const { return impl_->socket.pending_count(); }
+std::vector<DeliveryFailure> Io::take_failures() { return impl_->socket.take_failures(); }
+DeliveryReport Io::take_report() { return impl_->socket.take_report(); }
 
 }  // namespace c2
