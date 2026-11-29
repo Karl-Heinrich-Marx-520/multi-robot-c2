@@ -18,7 +18,7 @@ std::uint16_t parse_port(const std::string& text) {
 
 int run_guide(const c2::Ports& ports) {
     c2::Io io(ports);
-    const auto session = c2::make_id();
+    const auto session = io.session_id();
     const auto task_id = c2::make_id();
     const auto task_msg_id = c2::make_id();
     c2::Envelope envelope{c2::protocol_version, task_msg_id, session, std::nullopt,
@@ -36,6 +36,10 @@ int run_guide(const c2::Ports& ports) {
         std::optional<c2::Message> response;
         try { response = io.receive(500ms); }
         catch (const std::runtime_error& error) { std::cerr << "Ignored packet: " << error.what() << std::endl; continue; }
+        for (const auto& failure : io.take_report().failures) {
+            std::cerr << "Delivery unconfirmed msg_id=" << failure.msg_id
+                      << " attempted=" << (failure.attempted ? "true" : "false") << std::endl;
+        }
         if (!response || response->envelope.src_id != c2::car_id ||
             response->envelope.trace_id != envelope.trace_id ||
             response->envelope.dst_session_id != session) continue;
@@ -55,6 +59,10 @@ int run_guide(const c2::Ports& ports) {
             std::cout << "RESULT status=" << (result->status == c2::ResultStatus::success ? "SUCCESS" :
                 result->status == c2::ResultStatus::failed ? "FAILED" : "ABORTED")
                       << (accepted ? "" : " (ACK not received)") << std::endl;
+            // Keep pumping until the peer confirms RECEIPT, or report that it remains unconfirmed.
+            const auto flush_deadline = std::chrono::steady_clock::now() + 2s;
+            while (io.pending_count() && std::chrono::steady_clock::now() < flush_deadline) io.receive(100ms);
+            if (io.pending_count()) std::cerr << "RECEIPT delivery remains unconfirmed." << std::endl;
             return result->status == c2::ResultStatus::success ? 0 : 3;
         }
     }

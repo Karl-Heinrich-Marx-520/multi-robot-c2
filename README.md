@@ -2,7 +2,7 @@
 
 多机器人中控。首版在一台电脑上运行中控和 3 个模拟设备：机器狗上报堵塞，中控给无人机派观察任务、给四驱车派引导任务，最后显示回执和执行结果。
 
-目前已实现中控本机 UDP、JSON 编解码和单次 GUIDE 联调入口；自动派单、实机执行与断线恢复尚未实现。
+目前已实现本机 UDP、JSON 编解码、可靠传输重试/去重/顺序恢复和单次 GUIDE 联调；自动派单、实机执行、设备任务去重和崩溃后的状态恢复尚未实现。
 
 ## 目录与工作区
 
@@ -55,7 +55,7 @@ ctest --preset dev
 
 程序输出在 `build/dev/bin/`。小车联调：在第 1 个终端运行 `python scripts/sim_car.py`，在第 2 个终端运行 `build/dev/bin/c2_center --guide`（Windows 加 `.exe`）。中控会发送一条示例 GUIDE，输出 ACK 与 RESULT。真实小车接入方式、端口与 JSON 示例见[接口协议](docs/01-接口协议.md)。
 
-运行 `ctest --preset dev` 时需要 Python 3 才会执行跨进程 UDP 集成测试。`sim_car.py` 是演示脚本，不连接实机，也不包含重试、去重或安全保护。
+运行 `ctest --preset dev` 时需要 Python 3 才会执行 UDP 故障注入和端到端联调测试。`scripts/sim_car.py` 启动 C++ 可靠通信模拟器，不连接实机，也不代替设备侧的任务去重或安全保护。
 
 ## 提交代码
 

@@ -1,59 +1,32 @@
-"""Minimal UDP car peer for manual integration, not a robot controller."""
+"""Launch the C++ reliable-UDP car peer built from io/tools/sim_car.cpp."""
 import argparse
-import json
-import socket
-import time
-import uuid
+import pathlib
+import subprocess
 
 
-def message(kind, source, destination, trace, session, destination_session, body):
-    return {"version": 1, "type": kind, "msg_id": uuid.uuid4().hex,
-            "session_id": session, "dst_session_id": destination_session,
-            "src_id": source, "dst_id": destination, "trace_id": trace,
-            "ts_mono_ms": int(time.monotonic() * 1000), "body": body}
-
-
-def run(car_port, center_port):
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-        sock.bind(("127.0.0.1", car_port))
-        print(f"Simulated car listening on 127.0.0.1:{car_port}", flush=True)
-        session = uuid.uuid4().hex
-        while True:
-            data, sender = sock.recvfrom(1201)
-            if sender != ("127.0.0.1", center_port) or len(data) > 1200:
-                continue
-            try:
-                task = json.loads(data.decode("utf-8"))
-                if task["type"] != "TASK" or task["src_id"] != "c2" or task["dst_id"] != "car_01":
-                    continue
-                body = task["body"]
-                if body["action"] != "GUIDE":
-                    continue
-                if int(time.time() * 1000) + body["max_clock_skew_ms"] >= body["expire_at_unix_ms"]:
-                    continue
-                if body["execution_timeout_ms"] <= 0:
-                    continue
-                trace = task["trace_id"]
-                dst_session = task["session_id"]
-                ack = message("ACK", "car_01", "c2", trace, session, dst_session,
-                              {"ack_for_msg_id": task["msg_id"], "task_id": body["task_id"],
-                               "accepted": True, "reject_reason": None})
-                result = message("RESULT", "car_01", "c2", trace, session, dst_session,
-                                 {"task_id": body["task_id"], "status": "SUCCESS",
-                                  "detail": {"simulated": True}})
-                for reply in (ack, result):
-                    sock.sendto(json.dumps(reply, separators=(",", ":")).encode(), sender)
-                print(f"Simulated GUIDE {body['task_id']}: ACK + SUCCESS", flush=True)
-            except (ValueError, KeyError, UnicodeError) as error:
-                print(f"Ignored invalid message: {error}", flush=True)
+def run(car_port, center_port, binary=None):
+    root = pathlib.Path(__file__).resolve().parents[1]
+    candidates = [root / "build/dev/bin/c2_sim_car.exe", root / "build/dev/bin/c2_sim_car",
+                  root / "build/ci/bin/Debug/c2_sim_car.exe", root / "build/ci/bin/c2_sim_car"]
+    executable = pathlib.Path(binary) if binary else next((path for path in candidates if path.is_file()), None)
+    if executable is None:
+        raise SystemExit("Build the project first, or pass --binary PATH to c2_sim_car.")
+    process = subprocess.Popen([str(executable), "--car-port", str(car_port), "--center-port", str(center_port)])
+    try:
+        return process.wait()
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            process.wait()
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--car-port", type=int, default=19001)
     parser.add_argument("--center-port", type=int, default=19000)
+    parser.add_argument("--binary")
     args = parser.parse_args()
     try:
-        run(args.car_port, args.center_port)
+        raise SystemExit(run(args.car_port, args.center_port, args.binary))
     except KeyboardInterrupt:
         pass

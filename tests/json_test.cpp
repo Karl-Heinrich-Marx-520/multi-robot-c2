@@ -11,7 +11,7 @@ void check(bool ok, const char* message) { if (!ok) throw std::runtime_error(mes
 int main() {
     try {
         const auto id = c2::make_id();
-        c2::Envelope env{1, c2::make_id(), c2::make_id(), std::nullopt, c2::center_id, c2::car_id, id, 123};
+        c2::Envelope env{c2::protocol_version, c2::make_id(), c2::make_id(), std::nullopt, c2::center_id, c2::car_id, id, 123};
         c2::Task task{id, "GUIDE", {{"channel", c2::JsonValue{std::string("A")}},
                                     {"target", c2::JsonValue{std::string("A_exit")}},
                                     {"speed_mps", c2::JsonValue{0.5}}}, 123456, 0, 1000};

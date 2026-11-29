@@ -145,8 +145,18 @@ std::string encode_json(const Message& message) {
     try {
         const auto& e = message.envelope;
         const bool is_link = std::holds_alternative<Heartbeat>(message.body) ||
-            std::holds_alternative<ResyncRequest>(message.body) || std::holds_alternative<ResyncState>(message.body);
+            std::holds_alternative<ResyncRequest>(message.body) || std::holds_alternative<ResyncState>(message.body) ||
+            std::holds_alternative<TransportOpen>(message.body) || std::holds_alternative<TransportReady>(message.body) ||
+            std::holds_alternative<TransportAck>(message.body);
         validate_envelope(e, is_link);
+        const bool is_control = std::holds_alternative<TransportOpen>(message.body) ||
+            std::holds_alternative<TransportReady>(message.body) || std::holds_alternative<TransportAck>(message.body);
+        if (message.transport) {
+            require_id(message.transport->stream_id);
+            require_id(message.transport->token);
+            if (is_control || message.transport->seq == 0 || message.transport->seq == std::numeric_limits<std::uint64_t>::max())
+                throw std::runtime_error("Invalid transport sequence or control frame");
+        }
         Json body;
         std::string type;
         std::visit([&](const auto& value) {
@@ -166,16 +176,31 @@ std::string encode_json(const Message& message) {
             } else if constexpr (std::is_same_v<T, Receipt>) { require_id(value.ack_for_msg_id); type = "RECEIPT"; body = {{"ack_for_msg_id", value.ack_for_msg_id}};
             } else if constexpr (std::is_same_v<T, Heartbeat>) { type = "LINK"; body = {{"kind", "HEARTBEAT"}, {"hb_seq", value.hb_seq}};
             } else if constexpr (std::is_same_v<T, ResyncRequest>) { type = "LINK"; body = {{"kind", "RESYNC_REQUEST"}, {"request_id", value.request_id}, {"task_id", value.task_id}};
-            } else {
+            } else if constexpr (std::is_same_v<T, ResyncState>) {
                 type = "LINK"; body = {{"kind", "RESYNC_STATE"}, {"request_id", value.request_id}, {"task_id", value.task_id},
                     {"task_state", state_string(value.task_state)}, {"task_ack", value.task_ack ? ack_json(*value.task_ack) : Json(nullptr)},
                     {"result", value.result ? result_json(*value.result) : Json(nullptr)}};
+            } else if constexpr (std::is_same_v<T, TransportOpen>) {
+                require_id(value.stream_id); require_id(value.nonce);
+                type = "LINK"; body = {{"kind", "TRANSPORT_OPEN"}, {"stream_id", value.stream_id}, {"nonce", value.nonce}};
+            } else if constexpr (std::is_same_v<T, TransportReady>) {
+                require_id(value.stream_id); require_id(value.nonce); require_id(value.token);
+                if (!e.dst_session_id) throw std::runtime_error("TRANSPORT_READY requires destination session");
+                type = "LINK"; body = {{"kind", "TRANSPORT_READY"}, {"stream_id", value.stream_id},
+                                       {"nonce", value.nonce}, {"token", value.token}};
+            } else {
+                require_id(value.stream_id); require_id(value.token);
+                if (!e.dst_session_id) throw std::runtime_error("TRANSPORT_ACK requires destination session");
+                type = "LINK"; body = {{"kind", "TRANSPORT_ACK"}, {"stream_id", value.stream_id},
+                                       {"token", value.token}, {"ack_seq", value.ack_seq}};
             }
         }, message.body);
         Json result = {{"version", e.version}, {"type", type}, {"msg_id", e.msg_id}, {"session_id", e.session_id},
             {"dst_session_id", e.dst_session_id ? Json(*e.dst_session_id) : Json(nullptr)}, {"src_id", e.src_id},
             {"dst_id", e.dst_id}, {"trace_id", e.trace_id ? Json(*e.trace_id) : Json(nullptr)},
             {"ts_mono_ms", e.ts_mono_ms}, {"body", body}};
+        if (message.transport) result["transport"] = {{"stream_id", message.transport->stream_id},
+            {"token", message.transport->token}, {"seq", message.transport->seq}};
         const auto data = result.dump();
         if (data.size() > max_datagram_bytes) throw std::runtime_error("JSON exceeds 1200 bytes");
         return data;
@@ -206,9 +231,16 @@ Message decode_json(const std::string& data) {
             else if (kind == "RESYNC_STATE") body = ResyncState{b.at("request_id").get<std::string>(), b.at("task_id").get<std::string>(), read_state(b.at("task_state").get<std::string>()),
                 b.at("task_ack").is_null() ? std::nullopt : std::optional<Ack>(read_ack(b.at("task_ack"))),
                 b.at("result").is_null() ? std::nullopt : std::optional<Result>(read_result(b.at("result")))};
+            else if (kind == "TRANSPORT_OPEN") body = TransportOpen{b.at("stream_id").get<std::string>(), b.at("nonce").get<std::string>()};
+            else if (kind == "TRANSPORT_READY") body = TransportReady{b.at("stream_id").get<std::string>(), b.at("nonce").get<std::string>(), b.at("token").get<std::string>()};
+            else if (kind == "TRANSPORT_ACK") body = TransportAck{b.at("stream_id").get<std::string>(), b.at("token").get<std::string>(), u64(b, "ack_seq")};
             else throw std::runtime_error("Unknown LINK kind");
         } else throw std::runtime_error("Unknown message type");
         Message message{e, body};
+        if (input.contains("transport")) {
+            const auto& t = input.at("transport");
+            message.transport = Transport{t.at("stream_id").get<std::string>(), t.at("token").get<std::string>(), u64(t, "seq")};
+        }
         (void)encode_json(message);
         return message;
     } catch (const nlohmann::json::exception& ex) { throw std::runtime_error(std::string("Invalid JSON message: ") + ex.what()); }

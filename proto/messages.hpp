@@ -5,12 +5,13 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
 namespace c2 {
 
-inline constexpr std::uint16_t protocol_version = 1;
+inline constexpr std::uint16_t protocol_version = 2;
 inline constexpr std::size_t max_datagram_bytes = 1200;
 
 // In-memory JSON model; the wire codec is implemented in io/src/json.cpp.
@@ -82,13 +83,26 @@ struct ResyncState {
     std::optional<Ack> task_ack;
     std::optional<Result> result;
 };
+struct TransportOpen { std::string stream_id; std::string nonce; };
+struct TransportReady { std::string stream_id; std::string nonce; std::string token; };
+struct TransportAck { std::string stream_id; std::string token; std::uint64_t ack_seq{}; };
+struct Transport {
+    std::string stream_id;
+    std::string token;
+    std::uint64_t seq{};
+};
 
-// Heartbeat/ResyncRequest/ResyncState serialize as LINK with different kind values.
+// LINK bodies include heartbeat, resync, and transport acknowledgments.
 using MessageBody = std::variant<Event, Task, Cancel, Ack, Result, Receipt,
-                                 Heartbeat, ResyncRequest, ResyncState>;
+                                 Heartbeat, ResyncRequest, ResyncState,
+                                 TransportOpen, TransportReady, TransportAck>;
 struct Message {
     Envelope envelope;
     MessageBody body;
+    std::optional<Transport> transport;
+
+    Message(Envelope message_envelope, MessageBody message_body)
+        : envelope(std::move(message_envelope)), body(std::move(message_body)) {}
 };
 
 }  // namespace c2
