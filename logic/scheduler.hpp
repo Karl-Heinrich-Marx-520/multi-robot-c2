@@ -21,7 +21,9 @@ enum class TaskState {
 struct TaskRecord {
     Message request;
     TaskState state{TaskState::pending};
-    bool send_attempted{};
+    bool queued{};
+    bool transport_attempted{};
+    bool transport_delivered{};
     std::optional<std::string> device_session;
     std::optional<std::string> reject_reason;
     std::optional<Result> result;
@@ -38,8 +40,10 @@ public:
 
     explicit Scheduler(std::string session_id);
     SchedulerOutput receive(const Message& message, std::uint64_t unix_ms, Clock::time_point now);
+    SchedulerOutput delivery_report(const DeliveryReport& report, std::uint64_t unix_ms,
+                                    Clock::time_point now);
     SchedulerOutput tick(std::uint64_t unix_ms, Clock::time_point now);
-    void mark_send_attempt(const Message& message);
+    void mark_queued(const Message& message);
     const std::map<std::string, TaskRecord>& tasks() const { return tasks_; }
 
 private:

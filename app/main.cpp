@@ -73,14 +73,14 @@ int run_guide(const c2::Ports& ports) {
 
 int run_scheduler(const c2::Ports& ports) {
     c2::Io io(ports);
-    c2::Scheduler scheduler(c2::make_id());
+    c2::Scheduler scheduler(io.session_id());
     std::cout << "Scheduler listening on 127.0.0.1:" << ports.center << std::endl;
     const auto deliver = [&](c2::SchedulerOutput output) {
         for (const auto& notice : output.notices) std::cout << notice << std::endl;
         for (const auto& message : output.outgoing) {
             try {
                 io.send(message);
-                scheduler.mark_send_attempt(message);
+                scheduler.mark_queued(message);
             } catch (const std::exception& error) {
                 std::cerr << "Could not send scheduler message: " << error.what() << std::endl;
             }
@@ -94,6 +94,11 @@ int run_scheduler(const c2::Ports& ports) {
         } catch (const std::runtime_error& error) {
             std::cerr << "Ignored packet: " << error.what() << std::endl;
         }
+        const auto report = io.take_report();
+        deliver(scheduler.delivery_report(report, c2::unix_time_ms(), c2::Scheduler::Clock::now()));
+        for (const auto& failure : report.failures)
+            std::cerr << "Delivery unconfirmed msg_id=" << failure.msg_id
+                      << " attempted=" << (failure.attempted ? "true" : "false") << std::endl;
         deliver(scheduler.tick(c2::unix_time_ms(), c2::Scheduler::Clock::now()));
     }
 }

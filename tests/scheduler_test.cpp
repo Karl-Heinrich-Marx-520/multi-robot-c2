@@ -14,7 +14,7 @@ void check(bool condition, const char* message) {
 
 c2::Message response(const c2::Message& task, const std::string& session,
                      c2::MessageBody body) {
-    return {{1, c2::make_id(), session, task.envelope.session_id,
+    return {{c2::protocol_version, c2::make_id(), session, task.envelope.session_id,
              task.envelope.dst_id, c2::center_id, task.envelope.trace_id, 1}, std::move(body)};
 }
 
@@ -23,7 +23,7 @@ void run() {
     const auto dog_session = c2::make_id();
     const auto trace = c2::make_id();
     c2::Scheduler scheduler(center_session);
-    const c2::Message event{{1, c2::make_id(), dog_session, std::nullopt,
+    const c2::Message event{{c2::protocol_version, c2::make_id(), dog_session, std::nullopt,
                              c2::dog_id, c2::center_id, trace, 1},
                             c2::Event{"A_BLOCKED", 1, {{"channel", c2::JsonValue{std::string("A")}}}}};
     const auto start = c2::Scheduler::Clock::time_point{};
@@ -41,15 +41,16 @@ void run() {
     check(scheduler.receive(event, 100001, start + 1ms).outgoing.size() == 1,
           "duplicate event must only get a receipt");
 
-    scheduler.mark_send_attempt(guide);
-    const auto retry = scheduler.tick(100200, start + 200ms);
-    check(retry.outgoing.size() == 2, "pending tasks should retry");
-    for (const auto& message : retry.outgoing) {
-        if (message.envelope.dst_id == c2::car_id)
-            check(message.envelope.msg_id == guide.envelope.msg_id &&
-                  std::get<c2::Task>(message.body).task_id == guide_task.task_id,
-                  "retry changed task identity");
-    }
+    scheduler.mark_queued(observe);
+    scheduler.mark_queued(guide);
+    check(scheduler.tick(100200, start + 200ms).outgoing.empty(),
+          "queued tasks must not be retransmitted by scheduler");
+    scheduler.delivery_report({{observe.envelope.msg_id, guide.envelope.msg_id}, {}},
+                              100201, start + 201ms);
+    check(scheduler.tasks().at(guide_task.task_id).transport_delivered,
+          "transport delivery was not recorded");
+    check(scheduler.tasks().at(guide_task.task_id).state == c2::TaskState::pending,
+          "transport delivery must not count as business acceptance");
 
     const auto car_session = c2::make_id();
     const auto early_result = response(guide, car_session,
@@ -81,12 +82,24 @@ void run() {
     const auto second = scheduler.receive(second_event, 200000, start + 1s);
     const auto unsent_id = std::get<c2::Task>(second.outgoing[1].body).task_id;
     const auto unknown_id = std::get<c2::Task>(second.outgoing[2].body).task_id;
-    scheduler.mark_send_attempt(second.outgoing[2]);
+    scheduler.mark_queued(second.outgoing[2]);
+    check(scheduler.tick(200200, start + 1200ms).outgoing.size() == 1,
+          "only the task not queued should retry admission");
     scheduler.tick(210000, start + 11s);
+    check(scheduler.tasks().at(unknown_id).state == c2::TaskState::pending,
+          "queued task should wait for the transport failure report");
+    scheduler.delivery_report({{}, {{c2::car_id, second.outgoing[2].envelope.msg_id,
+                                    c2::DeliveryFailureReason::expired, true}}},
+                              210000, start + 11s);
     check(scheduler.tasks().at(unsent_id).state == c2::TaskState::expired_unsent,
           "unsent deadline should be expired unsent");
     check(scheduler.tasks().at(unknown_id).state == c2::TaskState::delivery_unknown,
           "attempted deadline should be delivery unknown");
+    scheduler.receive(response(second.outgoing[2], c2::make_id(),
+        c2::Ack{second.outgoing[2].envelope.msg_id, unknown_id, true, std::nullopt}),
+        210100, start + 11100ms);
+    check(scheduler.tasks().at(unknown_id).state == c2::TaskState::accepted,
+          "late business ACK should resolve unknown delivery");
 
     const auto third_trace = c2::make_id();
     auto third_event = event;
@@ -107,6 +120,30 @@ void run() {
         400000, start + 120s);
     check(scheduler.tasks().at(long_id).state == c2::TaskState::failed,
           "late result should resolve result unknown");
+
+    auto fourth_event = event;
+    fourth_event.envelope.msg_id = c2::make_id();
+    fourth_event.envelope.trace_id = c2::make_id();
+    const auto fourth = scheduler.receive(fourth_event, 500000, start + 130s);
+    const auto& retry_task = fourth.outgoing[1];
+    const auto& retry_id = std::get<c2::Task>(retry_task.body).task_id;
+    scheduler.mark_queued(retry_task);
+    scheduler.mark_queued(fourth.outgoing[2]);
+    scheduler.delivery_report({{}, {{c2::uav_id, retry_task.envelope.msg_id,
+                                    c2::DeliveryFailureReason::stream_aborted, false}}},
+                              500100, start + 130s + 100ms);
+    check(scheduler.tick(500299, start + 130s + 299ms).outgoing.empty(),
+          "unattempted failure should wait before requeueing");
+    const auto requeued = scheduler.tick(500300, start + 130s + 300ms);
+    check(requeued.outgoing.size() == 1 &&
+          requeued.outgoing[0].envelope.msg_id == retry_task.envelope.msg_id &&
+          std::get<c2::Task>(requeued.outgoing[0].body).task_id == retry_id,
+          "requeue must preserve task identity");
+    scheduler.mark_queued(requeued.outgoing[0]);
+    scheduler.delivery_report({{retry_task.envelope.msg_id}, {}}, 500400, start + 130s + 400ms);
+    scheduler.tick(510000, start + 140s);
+    check(scheduler.tasks().at(retry_id).state == c2::TaskState::delivery_unknown,
+          "transport delivery without business ACK is still unknown");
 }
 }  // namespace
 

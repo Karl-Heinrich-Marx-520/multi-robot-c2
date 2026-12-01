@@ -91,7 +91,7 @@ SchedulerOutput Scheduler::receive(const Message& message, std::uint64_t unix_ms
         for (auto& task : new_tasks) {
             const auto id = task_id_of(task);
             next_send_[id] = now + retry_interval;
-            tasks_.emplace(id, TaskRecord{task, TaskState::pending, false,
+            tasks_.emplace(id, TaskRecord{task, TaskState::pending, false, false, false,
                                           std::nullopt, std::nullopt, std::nullopt});
             output.notices.push_back("Created " + std::get<Task>(task.body).action + " task_id=" + id);
             output.outgoing.push_back(std::move(task));
@@ -157,10 +157,13 @@ SchedulerOutput Scheduler::tick(std::uint64_t unix_ms, Clock::time_point now) {
         if (record.state == TaskState::pending) {
             const auto& task = std::get<Task>(record.request.body);
             if (unix_ms >= task.expire_at_unix_ms) {
-                record.state = record.send_attempted ? TaskState::delivery_unknown : TaskState::expired_unsent;
+                // A queued message may still be in flight. Wait for Io's transport report.
+                if (record.queued) continue;
+                record.state = record.transport_attempted || record.transport_delivered ?
+                    TaskState::delivery_unknown : TaskState::expired_unsent;
                 output.notices.push_back("Task " + id + " " + task_state_name(record.state));
-            } else if (now >= next_send_.at(id)) {
-                output.outgoing.push_back(record.request);  // Preserve msg_id and task_id.
+            } else if (!record.queued && !record.transport_delivered && now >= next_send_.at(id)) {
+                output.outgoing.push_back(record.request);  // Retry queueing, not transport delivery.
                 next_send_[id] = now + retry_interval;
             }
         } else if (record.state == TaskState::accepted && now >= result_deadline_.at(id)) {
@@ -171,9 +174,46 @@ SchedulerOutput Scheduler::tick(std::uint64_t unix_ms, Clock::time_point now) {
     return output;
 }
 
-void Scheduler::mark_send_attempt(const Message& message) {
+SchedulerOutput Scheduler::delivery_report(const DeliveryReport& report, std::uint64_t unix_ms,
+                                           Clock::time_point now) {
+    SchedulerOutput output;
+    for (const auto& msg_id : report.delivered_msg_ids) {
+        for (auto& [id, record] : tasks_) {
+            (void)id;
+            if (record.request.envelope.msg_id != msg_id) continue;
+            record.queued = false;
+            record.transport_attempted = true;
+            record.transport_delivered = true;
+            break;
+        }
+    }
+    for (const auto& failure : report.failures) {
+        for (auto& [id, record] : tasks_) {
+            if (record.request.envelope.msg_id != failure.msg_id ||
+                record.request.envelope.dst_id != failure.dst_id) continue;
+            record.queued = false;
+            record.transport_attempted |= failure.attempted;
+            if (record.state != TaskState::pending) break;
+            if (record.transport_attempted) {
+                record.state = TaskState::delivery_unknown;
+                output.notices.push_back("Task " + id + " " + task_state_name(record.state));
+            } else if (unix_ms >= std::get<Task>(record.request.body).expire_at_unix_ms) {
+                record.state = TaskState::expired_unsent;
+                output.notices.push_back("Task " + id + " " + task_state_name(record.state));
+            } else {
+                next_send_[id] = now + retry_interval;
+            }
+            break;
+        }
+    }
+    return output;
+}
+
+void Scheduler::mark_queued(const Message& message) {
     const auto id = task_id_of(message);
-    if (auto entry = tasks_.find(id); entry != tasks_.end()) entry->second.send_attempted = true;
+    if (auto entry = tasks_.find(id); entry != tasks_.end() &&
+        entry->second.request.envelope.msg_id == message.envelope.msg_id &&
+        entry->second.state == TaskState::pending) entry->second.queued = true;
 }
 
 const char* task_state_name(TaskState state) {
