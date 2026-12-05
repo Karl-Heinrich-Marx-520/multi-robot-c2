@@ -5,6 +5,7 @@
 #include <variant>
 
 #include "io/api/io.hpp"
+#include "logic/scheduler.hpp"
 
 namespace {
 using namespace std::chrono_literals;
@@ -69,17 +70,51 @@ int run_guide(const c2::Ports& ports) {
     std::cerr << "Timed out waiting for car; delivery or result is unknown." << std::endl;
     return 4;
 }
+
+int run_scheduler(const c2::Ports& ports) {
+    c2::Io io(ports);
+    c2::Scheduler scheduler(io.session_id());
+    std::cout << "Scheduler listening on 127.0.0.1:" << ports.center << std::endl;
+    const auto deliver = [&](c2::SchedulerOutput output) {
+        for (const auto& notice : output.notices) std::cout << notice << std::endl;
+        for (const auto& message : output.outgoing) {
+            try {
+                io.send(message);
+                scheduler.mark_queued(message);
+            } catch (const std::exception& error) {
+                std::cerr << "Could not send scheduler message: " << error.what() << std::endl;
+            }
+        }
+    };
+    while (true) {
+        try {
+            const auto message = io.receive(50ms);
+            if (message)
+                deliver(scheduler.receive(*message, c2::unix_time_ms(), c2::Scheduler::Clock::now()));
+        } catch (const std::runtime_error& error) {
+            std::cerr << "Ignored packet: " << error.what() << std::endl;
+        }
+        const auto report = io.take_report();
+        deliver(scheduler.delivery_report(report, c2::unix_time_ms(), c2::Scheduler::Clock::now()));
+        for (const auto& failure : report.failures)
+            std::cerr << "Delivery unconfirmed msg_id=" << failure.msg_id
+                      << " attempted=" << (failure.attempted ? "true" : "false") << std::endl;
+        deliver(scheduler.tick(c2::unix_time_ms(), c2::Scheduler::Clock::now()));
+    }
+}
 }
 
 int main(int argc, char** argv) {
     try {
         c2::Ports ports;
         bool guide = false;
+        bool run = false;
         for (int i = 1; i < argc; ++i) {
             const std::string arg = argv[i];
             if (arg == "--guide") { guide = true; continue; }
+            if (arg == "--run") { run = true; continue; }
             if (arg == "--help") {
-                std::cout << "Usage: c2_center --guide [--center-port N] [--car-port N] [--uav-port N] [--dog-port N]\n";
+                std::cout << "Usage: c2_center (--run | --guide) [--center-port N] [--car-port N] [--uav-port N] [--dog-port N]\n";
                 return 0;
             }
             if (i + 1 >= argc) throw std::runtime_error("Missing value for " + arg);
@@ -90,7 +125,9 @@ int main(int argc, char** argv) {
             else if (arg == "--dog-port") ports.dog = value;
             else throw std::runtime_error("Unknown option: " + arg);
         }
-        if (!guide) { std::cout << "Run with --guide for a single loopback GUIDE test; use --help for ports.\n"; return 0; }
+        if (run && guide) throw std::runtime_error("Choose either --run or --guide");
+        if (run) return run_scheduler(ports);
+        if (!guide) { std::cout << "Run with --run for scheduling or --guide for a single GUIDE test.\n"; return 0; }
         return run_guide(ports);
     } catch (const std::exception& error) {
         std::cerr << error.what() << std::endl;

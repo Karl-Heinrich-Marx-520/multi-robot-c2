@@ -2,7 +2,7 @@
 
 多机器人中控。首版在一台电脑上运行中控和 3 个模拟设备：机器狗上报堵塞，中控给无人机派观察任务、给四驱车派引导任务，最后显示回执和执行结果。
 
-目前已实现本机 UDP、JSON 编解码、可靠传输重试/去重/顺序恢复和单次 GUIDE 联调；自动派单、实机执行、设备任务去重和崩溃后的状态恢复尚未实现。
+目前已实现本机可靠 UDP、JSON 编解码、单次 GUIDE 联调，以及 A 通道堵塞的进程内自动派单；实机执行、设备任务去重和崩溃后的状态恢复尚未实现。
 
 ## 目录与工作区
 
@@ -53,7 +53,7 @@ cmake --build --preset dev
 ctest --preset dev
 ```
 
-程序输出在 `build/dev/bin/`。小车联调：在第 1 个终端运行 `python scripts/sim_car.py`，在第 2 个终端运行 `build/dev/bin/c2_center --guide`（Windows 加 `.exe`）。中控会发送一条示例 GUIDE，输出 ACK 与 RESULT。真实小车接入方式、端口与 JSON 示例见[接口协议](docs/01-接口协议.md)。
+程序输出在 `build/dev/bin/`。小车联调：在第 1 个终端运行 `python scripts/sim_car.py`，在第 2 个终端运行 `build/dev/bin/c2_center --guide`（Windows 加 `.exe`）。中控会发送一条示例 GUIDE，输出 ACK 与 RESULT。自动派单模式运行 `build/dev/bin/c2_center --run`，等待机器狗上报 `A_BLOCKED`；目前 `sim_dog`、`sim_uav` 尚未实现，可通过跨进程 UDP 测试验证该链路。真实小车接入方式、端口与 JSON 示例见[接口协议](docs/01-接口协议.md)。
 
 运行 `ctest --preset dev` 时需要 Python 3 才会执行 UDP 故障注入和端到端联调测试。`scripts/sim_car.py` 启动 C++ 可靠通信模拟器，不连接实机，也不代替设备侧的任务去重或安全保护。
 
