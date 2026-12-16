@@ -1,13 +1,6 @@
-# 中控联调
+# 中控入口
 
-运行 `./start_center.sh`。脚本从当前仓库读取本地
-`origin/feat/scheduler`，按提交缓存构建产物，并启动原仓库的 `c2_center --run`。
-`./start_center.sh --build-only` 只构建。脚本无需切换仓库工作区。
-
-默认中控绑定 `127.0.0.1:19000`，狗端、四驱车、无人机使用同一回环地址的
-`19003`、`19001`、`19002`。可传入 `--center-port`、`--dog-port`、
-`--car-port`、`--uav-port`。狗端必须使用匹配的中控和狗端端口。
-收到 A 通道堵塞后，调度回复狗端收讫并向其他两端派单。仅启动中控和狗端时，
-可以验证事件收讫，另外两端没有进程接单。
-
-构建需要 Git、CMake 3.21+ 和 C++17 编译器。
+运行 `./start_center.sh` 从当前仓库源码构建并启动 `c2_center --run`。
+`./start_center.sh --build-only` 仅构建。
+跨机时另开终端运行 `./start_center_bridge.sh [配置路径]`。
+完整本机与跨机步骤见 [上级说明](../README.md)。

@@ -1,16 +1,6 @@
-# 狗端联调
+# 狗端入口
 
-先启动相邻 `go2_c2_udp_demo/start_center.sh`，另开终端在本目录运行：
-
-```bash
-./dog_send.sh event A 0.8 1
-```
-
-一次命令即启动一个狗端会话，人工上报一个事件并等待业务收讫；省略后三项时默认
-`A 0.8 1`，也可以输入 B 或 C。匹配的 `RECEIPT ack_for_msg_id` 会打印在终端。
-程序使用仓库的公共消息类型和 `c2::ReliableUdp`，默认从
-`127.0.0.1:19003` 发往 `127.0.0.1:19000`。如需换端口，两端共同传入
-`--dog-port` 和 `--center-port`。
-
-本 demo 只做事件收讫联调。分机地址配置和实机业务接入需另行处理。
-构建需要 CMake 3.21+ 和 C++17 编译器。
+`./dog_send.sh event A 0.8 1` 人工上报一次堵塞事件并等待 RECEIPT。
+跨机使用 `./dog_send.sh --network 配置路径 event A 0.8 1`。
+复用仓库公共 C++ 消息和可靠 UDP v2；需要完整仓库。
+完整操作见 [上级说明](../README.md)。
